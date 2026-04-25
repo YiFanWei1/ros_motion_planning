@@ -61,3 +61,7 @@ CATKIN_IGNORE
 3rd/*.cmake
 3rd/*.json
 3rd/conanbuildinfo.txt
+install/include/spencer_tracking_msgs/GetPersonTrajectoriesRequest.h
+install/
+build/
+log/

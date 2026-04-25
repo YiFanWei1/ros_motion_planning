@@ -1,11 +1,12 @@
 map: "warehouse"
 world: "warehouse"
 rviz_file: "sim_env.rviz"
+gui: false
 
 robots_config:
   - robot1_type: "turtlebot3_waffle"
     robot1_global_planner: "astar"
-    robot1_local_planner: "rpp"
+    robot1_local_planner: "mppi"
     robot1_x_pos: "0.0"
     robot1_y_pos: "0.0"
     robot1_z_pos: "0.0"
@@ -44,6 +45,10 @@ robots_config:
 #   * rpp
 #   * lqr
 #   * static
+#   * mpc
+#   * mppi (Model Predictive Path Integral control - sampling-based, robust)
+#   * mpc_comm
+#   * orca
 
 plugins:
   # pedestrians: "pedestrian_config.yaml"

@@ -1,0 +1,87 @@
+syntax = "proto3";
+
+package rmp.pb.controller;
+
+/*
+ * MPCComm — 普通（非增量式）MPC 控制器的配置参数
+ *
+ * 与增量式 MPC（mpc_controller）的区别：
+ *   - 增量式 MPC：增广状态向量 [e_x, e_y, e_theta, du_v, du_w]，直接优化控制增量 Δu
+ *   - 普通 MPC（本文档）：状态向量 [x, y, theta]，直接优化控制量 [v, w]
+ *
+ * 普通 MPC 的优势：实现简单，理解直观
+ * 普通 MPC 的劣势：控制量变化可能不平滑（需要额外惩罚 Δu 来约束平滑性）
+ */
+message MPCComm {
+  // ========================
+  // 前瞻（Lookahead）参数
+  // ========================
+  // 前瞻时间（秒）：前瞻距离 = 当前线速度 × 前瞻时间
+  // 值越大，控制器越"有远见"，路径跟踪越平滑，但响应越慢
+  double lookahead_time = 1;
+
+  // 最小前瞻距离（米）：防止速度为零时前瞻距离也为零
+  double min_lookahead_dist = 2;
+
+  // 最大前瞻距离（米）：防止前瞻距离过大导致反应迟钝
+  double max_lookahead_dist = 3;
+
+  // ========================
+  // MPC 时域参数
+  // ========================
+  // 预测时域（步数）p：MPC 在未来多少个时间步内预测机器人行为
+  // p 越大，考虑越长远，但计算量越大（QP 矩阵维度增长）
+  int64 predict_time_domain = 4;
+
+  // 控制时域（步数）m：MPC 优化的控制序列长度（通常 m <= p）
+  // m 越小，约束越紧，计算越快；m = p 时全控制序列优化
+  int64 control_time_domain = 5;
+
+  // ========================
+  // 目标函数权重矩阵
+  // ========================
+  // Q 权重：惩罚各状态分量与参考值的偏差
+  // Q_x 越大，机器人越努力跟踪 x 方向的位置
+  double Q_matrix_x = 6;
+
+  // Q_y 权重：惩罚 y 方向的跟踪误差
+  double Q_matrix_y = 7;
+
+  // Q_theta 权重：惩罚朝向角误差
+  // 增大此值可以让机器人更快速地调整朝向
+  double Q_matrix_theta = 8;
+
+  // R 权重：惩罚控制量本身的大小（控制能量消耗）
+  // R_v 越大，机器人越倾向于低速运行（省油/省电）
+  double R_matrix_v = 9;
+
+  // R_w 权重：惩罚角速度大小
+  // R_w 越大，转向越缓慢
+  double R_matrix_w = 10;
+
+  // ========================
+  // 控制量约束（物理极限）
+  // ========================
+  // 线速度下限（米/秒），通常为正值或零
+  double min_linear_velocity = 11;
+  // 线速度上限（米/秒）
+  double max_linear_velocity = 12;
+
+  // 角速度下限（弧度/秒），通常为负值（顺时针旋转）
+  double min_angular_velocity = 13;
+  // 角速度上限（弧度/秒），通常为正值（逆时针旋转）
+  double max_angular_velocity = 14;
+
+  // ========================
+  // 控制增量约束（平滑性约束）
+  // ========================
+  // 虽然普通 MPC 直接优化 u，但仍然可以通过约束 Δu 来保证平滑性
+  // 线速度增量的下限（米/秒²），通常为负值
+  double delta_linear_velocity_min = 15;
+  // 线速度增量的上限（米/秒²）
+  double delta_linear_velocity_max = 16;
+  // 角速度增量的下限（弧度/秒²）
+  double delta_angular_velocity_min = 17;
+  // 角速度增量的上限（弧度/秒²）
+  double delta_angular_velocity_max = 18;
+}

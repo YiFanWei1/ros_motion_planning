@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package rmp.pb.controller;
+
+message MPPIController {
+  // lookahead parameters
+  double lookahead_time = 1;
+  double min_lookahead_dist = 2;
+  double max_lookahead_dist = 3;
+
+  // MPPI sampling parameters
+  int64 num_samples = 4;    // number of sampled trajectories per iteration
+  int64 horizon = 5;        // prediction horizon (steps)
+  double lambda = 6;         // temperature parameter (softmax weight)
+
+  // control perturbation std
+  double velocity_std = 7;      // linear velocity std (m/s)
+  double angular_std = 8;        // angular velocity std (rad/s)
+
+  // critic cost weights
+  double weight_tracking = 9;        // weight for path tracking cost
+  double weight_smoothness = 10;     // weight for control smoothness cost
+  double weight_obstacle = 11;       // weight for obstacle cost
+  double weight_goal = 12;           // weight for goal progress cost
+  double weight_curvature = 13;      // weight for path curvature cost
+
+  // terminal cost
+  double terminal_angle_cost = 14;   // weight for terminal angle error cost
+
+  // smoothness cost components
+  double velocity_cost = 15;          // weight for velocity deviation cost
+
+  // acceleration constraints
+  double max_linear_acceleration = 16;  // max linear acceleration (m/s^2)
+  double min_linear_acceleration = 17;  // min (most negative) linear acceleration (m/s^2)
+  double max_angular_acceleration = 18; // max angular acceleration (rad/s^2)
+
+  // gamma: control decay factor (exponential weighting of future costs)
+  double gamma = 19;
+
+  // motion model
+  string motion_model = 20;   // "DiffDrive" or "Omni" (diff drive only for now)
+
+  // open loop: use commanded velocity instead of measured velocity for integration
+  bool open_loop = 21;
+}

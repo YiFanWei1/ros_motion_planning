@@ -44,6 +44,8 @@ class MainGenerator(XMLGenerator):
         include.append(MainGenerator.createElement("arg", props={"name": "map", "value": self.user_cfg["map"]}))
         include.append(MainGenerator.createElement("arg", props={"name": "robot_number", "value": str(len(self.user_cfg["robots_config"]))}))
         include.append(MainGenerator.createElement("arg", props={"name": "rviz_file", "value": self.user_cfg["rviz_file"]}))
+        if "gui" in self.user_cfg:
+            include.append(MainGenerator.createElement("arg", props={"name": "gui", "value": str(self.user_cfg["gui"]).lower()}))
 
         launch.append(include)
         MainGenerator.indent(launch)

@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!--
+  pluginlib 插件描述文件
+
+  pluginlib 是 ROS 中用于动态加载插件的库。
+  本文件将 mpc_comm/MPCComm 类注册为一个 nav_core::BaseLocalPlanner 插件，
+  使得 Nav2 框架可以在运行时通过插件名称 "mpc_comm/MPCComm" 加载本控制器。
+
+  使用方式（在 move_base 或 nav2_bringup 的 yaml 配置中）：
+    local_planner: "mpc_comm/MPCComm"
+-->
+<library path="lib/libmpc_comm">
+  <!--
+    class:        插件的唯一标识名（格式：包名/类名）
+    type:         插件类的完整命名空间限定名
+    base_class_type: 插件所继承的基类（ROS 导航标准接口）
+  -->
+  <class name="mpc_comm/MPCComm" type="rmp::controller::MPCComm"
+      base_class_type="nav_core::BaseLocalPlanner">
+    <description>
+      A basic (non-incremental) Model Predictive Control local planner.
+      Optimizes velocity commands [v, w] by solving a QP problem at each step.
+    </description>
+  </class>
+</library>

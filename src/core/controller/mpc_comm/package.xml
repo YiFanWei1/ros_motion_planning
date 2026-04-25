@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>mpc_comm</name>
+  <version>1.0.0</version>
+  <description>
+    A basic (non-incremental) Model Predictive Control (MPC) local planner.
+    This controller solves a QP problem at each step to compute optimal
+    velocity commands [v, w] that drive the robot along a reference path.
+
+    Unlike the incremental (增广状态) MPC, this version directly optimizes
+    the control inputs without augmenting the state vector with control
+    increments. It is easier to understand and serves as a starting point
+    for learning MPC.
+
+    Key features:
+    - Bicycle model for differential drive / Ackermann robots
+    - Taylor-expansion linearization at each lookahead point
+    - QP formulation with OSQP solver
+    - ROS plugin compatible with nav_core
+  </description>
+  <maintainer email="913982779@qq.com">winter</maintainer>
+  <license>GPL3</license>
+
+  <!-- 构建工具依赖 -->
+  <buildtool_depend>catkin</buildtool_depend>
+
+  <!-- ROS 运行时依赖（与 mpc_controller 完全一致） -->
+  <depend>angles</depend>
+  <depend>costmap_2d</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_core</depend>
+  <depend>nav_msgs</depend>
+  <depend>pluginlib</depend>
+  <depend>roscpp</depend>
+  <depend>tf2_geometry_msgs</depend>
+  <depend>tf2_ros</depend>
+  <depend>base_local_planner</depend>
+  <depend>controller</depend>
+  <depend>system_config</depend>
+
+  <!-- 将本插件注册为 nav_core 的局部路径规划器 -->
+  <export>
+    <nav_core plugin="${prefix}/mpc_comm_plugin.xml" />
+  </export>
+</package>
