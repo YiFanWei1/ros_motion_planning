@@ -193,7 +193,7 @@ controller {
         # 前视距离上限（米），防止 L 过大导致控制器过于激进
         max_lookahead_dist: 0.9
         # 每轮迭代采样的候选轨迹数量 K，越大越能找到更优轨迹，但计算量大
-        num_samples: 400
+        num_samples: 2000
         # 预测时域 T（步数），每条轨迹向前预测的时间步数，越长越能应对复杂地形
         horizon: 56
         # 温度参数 λ，softmax 权重因子；λ 越小越倾向于 exploitation（利用已知好轨迹）
@@ -222,7 +222,7 @@ controller {
         # 线速度变化率下限（m/s²），通常为负值，限制减速能力
         min_linear_acceleration: -2.5
         # 角速度变化率上限（rad/s²），约束每步角速度增量
-        max_angular_acceleration: 0.5
+        max_angular_acceleration: 1.5
         # 未来代价折扣系数 γ ∈ (0,1)，γ 越小远期代价折扣越大（更关注近期）
         gamma: 0.015
         # 运动学模型类型，"DiffDrive" 为差速驱动（目前仅支持此模型）

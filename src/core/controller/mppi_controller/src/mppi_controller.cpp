@@ -19,6 +19,7 @@
 #include <random>
 #include <cmath>
 #include <iomanip>
+#include <omp.h>
 
 #include "common/util/log.h"
 #include "common/util/visualizer.h"
@@ -582,6 +583,7 @@ Eigen::Vector2f MPPIController::runMppi(
   }
   float v_std = static_cast<float>(mppi_config_.velocity_std());   // 线速度噪声标准差
   float w_std = static_cast<float>(mppi_config_.angular_std());    // 角速度噪声标准差
+#pragma omp parallel for schedule(static) num_threads(16)
   for (int s = 0; s < batch_size_; ++s) {
     noise_buffer_[s].resize(2, time_steps_);
     for (int h = 0; h < time_steps_; ++h) {
@@ -597,6 +599,7 @@ Eigen::Vector2f MPPIController::runMppi(
   //   3. 调用运动学模型前向仿真，得到轨迹 traj_s
   //   4. 评价轨迹代价 batch_.cost(s)
   batch_.costs.setZero();   // 重置代价向量（K 维）
+#pragma omp parallel for schedule(dynamic, 1) num_threads(16)
   for (int s = 0; s < batch_size_; ++s) {
     // 从 shifted_controls 复制（不修改原始序列）
     Eigen::Matrix2Xf sampled = shifted_controls;
@@ -642,18 +645,29 @@ Eigen::Vector2f MPPIController::runMppi(
   Eigen::Matrix2Xf new_sequence = Eigen::Matrix2Xf::Zero(2, time_steps_);
 
   if (weight_sum > 1e-9f) {
+    // Thread-local accumulators: each thread accumulates into its own buffer,
+    // avoiding the need for atomic updates on Eigen expressions inside the loop.
+    int max_threads = 16;
+    std::vector<Eigen::Matrix2Xf, Eigen::aligned_allocator<Eigen::Matrix2Xf>> thread_accum(
+        max_threads, Eigen::Matrix2Xf::Zero(2, time_steps_));
+
+#pragma omp parallel for schedule(dynamic, 1) num_threads(max_threads)
     for (int s = 0; s < batch_size_; ++s) {
-      // 计算归一化权重（0~1 之间，所有权重之和为 1）
+      int tid = omp_get_thread_num();
+
       float w = std::exp(-(batch_.cost(s) - min_cost) / lambda) / weight_sum;
 
-      // 重新构造第 s 条候选控制序列（与 Stage 3 相同）
       Eigen::Matrix2Xf sampled = shifted_controls;
       applySpeedConstraints(sampled, last_v_, last_w_);
       sampled.noalias() += noise_buffer_[s];
       applySpeedConstraints(sampled, last_v_, last_w_);
 
-      // 加权累加
-      new_sequence += w * sampled;
+      thread_accum[tid].noalias() += w * sampled;
+    }
+
+    // Combine thread-local accumulators into the shared result (single-threaded, no contention)
+    for (int t = 0; t < max_threads; ++t) {
+      new_sequence.noalias() += thread_accum[t];
     }
   } else {
     // 所有轨迹代价完全相同（weight_sum 接近 0 的数值精度问题），退化为不做更新
