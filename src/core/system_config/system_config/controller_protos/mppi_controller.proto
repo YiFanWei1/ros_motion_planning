@@ -12,13 +12,14 @@ message MPPIController {
   int64 num_samples = 4;    // number of sampled trajectories per iteration
   int64 horizon = 5;        // prediction horizon (steps)
   double lambda = 6;         // temperature parameter (softmax weight)
+  double alpha = 25;         // history retention factor used by MPPI gamma = lambda * (1 - alpha)
 
   // control perturbation std
   double velocity_std = 7;      // linear velocity std (m/s)
   double angular_std = 8;        // angular velocity std (rad/s)
 
   // critic cost weights
-  double weight_tracking = 9;        // weight for path tracking cost
+  double weight_tracking = 9;        // weight for path tracking cost (position error to nearest path point)
   double weight_smoothness = 10;     // weight for control smoothness cost
   double weight_obstacle = 11;       // weight for obstacle cost
   double weight_goal = 12;           // weight for goal progress cost
@@ -26,9 +27,14 @@ message MPPIController {
 
   // terminal cost
   double terminal_angle_cost = 14;   // weight for terminal angle error cost
+  double terminal_position_cost = 22; // weight for terminal position error cost
 
   // smoothness cost components
   double velocity_cost = 15;          // weight for velocity deviation cost
+
+  // path-tracking cost weights (replacing old pure-pursuit-style costs)
+  double weight_heading = 23;   // weight for heading error cost (to reference path point yaw)
+  double weight_velocity = 24;  // weight for velocity error cost (to reference path velocity)
 
   // acceleration constraints
   double max_linear_acceleration = 16;  // max linear acceleration (m/s^2)

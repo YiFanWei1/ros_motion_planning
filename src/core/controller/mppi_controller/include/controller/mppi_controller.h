@@ -131,16 +131,12 @@ public:
 private:
   void reset();
 
+  void applyInputSaturation(float& v, float& w) const;
+
   void applySpeedConstraints(Eigen::Ref<Eigen::Matrix2Xf> controls, float last_v, float last_w);
 
   Eigen::Vector2f runMppi(
       const Eigen::Vector3f& state,
-      const Eigen::Vector3f& goal_pt,
-      const std::vector<geometry_msgs::PoseStamped>& prune_plan);
-
-  double evalTrajectoryCost(
-      const Eigen::Vector3f& state,
-      const Eigen::Ref<const Eigen::Matrix3Xf>& traj,
       const Eigen::Vector3f& goal_pt,
       const std::vector<geometry_msgs::PoseStamped>& prune_plan);
 
@@ -150,11 +146,28 @@ private:
       const Eigen::Ref<const Eigen::Matrix2Xf>& nominal,
       float last_v, float last_w);
 
+  Eigen::Matrix2Xf movingAverageFilter(
+      const Eigen::Ref<const Eigen::Matrix2Xf>& controls,
+      int window_size) const;
+
+  double computePathLength(
+      const std::vector<geometry_msgs::PoseStamped>& path) const;
+
   static float normalizeAngle(float a) {
     while (a > static_cast<float>(M_PI)) a -= 2.0f * static_cast<float>(M_PI);
     while (a < -static_cast<float>(M_PI)) a += 2.0f * static_cast<float>(M_PI);
     return a;
   }
+
+  struct PathPoint {
+    int idx;
+    float x, y, theta, v;
+  };
+
+  PathPoint getNearestWaypointOnPath(
+      float x, float y,
+      const std::vector<geometry_msgs::PoseStamped>& path,
+      int start_idx, int search_len, bool update_idx);
 
 private:
   pb::controller::MPPIController mppi_config_;
@@ -173,7 +186,6 @@ private:
   std::normal_distribution<float> dist_;
 
   TrajectoryBatch batch_;
-  std::vector<float> gamma_pows_;
 
   float last_v_;
   float last_w_;
@@ -189,6 +201,8 @@ private:
   int optimal_traj_marker_id_;
 
   double goal_x_, goal_y_, goal_theta_;
+
+  int nearest_waypoint_idx_;
 
   DiffDriveMotionModel motion_model_;
 };

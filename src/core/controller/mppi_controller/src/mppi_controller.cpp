@@ -19,7 +19,6 @@
 #include <random>
 #include <cmath>
 #include <iomanip>
-#include <omp.h>
 
 #include "common/util/log.h"
 #include "common/util/visualizer.h"
@@ -163,6 +162,7 @@ MPPIController::MPPIController()
   , command_v_(0.0f)        // 本周期发出的线速度命令
   , command_w_(0.0f)        // 本周期发出的角速度命令
   , optimal_traj_marker_id_(0)
+  , nearest_waypoint_idx_(0) // 上一轮最近路径点索引（用于增量搜索）
   , gen_(std::random_device{}())   // 随机数生成器（高质量熵源）
   , dist_(0.0f, 1.0f)       // 标准正态分布 N(0, 1)，用于生成高斯噪声
 {
@@ -212,16 +212,6 @@ void MPPIController::initialize(std::string name, tf2_ros::Buffer* tf,
     control_sequence_ = Eigen::Matrix2Xf(2, time_steps_);
     control_sequence_.setZero();
 
-    // gamma_pows_ 存储 γ^0, γ^1, γ^2, ..., γ^{T-1}，用于未来代价衰减
-    // γ ∈ (0, 1)：γ 越小，远期代价折扣越大（更关注近期）
-    // 代码中用 float gamma 覆盖了变量名 gamma（shadow 警告可忽略）
-    gamma_pows_.resize(time_steps_);
-    float gamma = static_cast<float>(mppi_config_.gamma());
-    gamma_pows_[0] = 1.0f;                       // γ^0 = 1
-    for (int i = 1; i < time_steps_; ++i) {
-      gamma_pows_[i] = gamma_pows_[i - 1] * gamma;  // γ^i = γ^{i-1} * γ
-    }
-
     // 初始化运动模型，传入物理约束参数
     motion_model_.initialize(
         static_cast<float>(config_.max_linear_velocity()),    // v_max
@@ -268,6 +258,7 @@ void MPPIController::reset() {
   last_w_ = 0.0f;
   command_v_ = 0.0f;
   command_w_ = 0.0f;
+  nearest_waypoint_idx_ = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -428,12 +419,12 @@ bool MPPIController::computeVelocityCommands(geometry_msgs::Twist& cmd_vel) {
     // runMppi 是 MPPI 核心算法，返回最优控制序列的第一个控制量
     Eigen::Vector2f u = runMppi(state, goal_pt, prune_plan);
 
-    // ----- 第 10 步：速度平滑正则化 -----
-    // linearRegularization  / angularRegularization
-    // 将 MPPI 输出的期望速度 u[0]、u[1] 与当前实际速度 vt、wt 做比较，
-    // 根据加速度约束限制变化幅度（避免电机响应不及造成冲击）
-    float u_v = static_cast<float>(linearRegularization(vt, u[0]));
-    float u_w = static_cast<float>(angularRegularization(wt, u[1]));
+    // ----- 第 10 步：直接使用 MPPI 优化后的第一个控制量 -----
+    // 这里不再做第二次 regularization。约束已经在 runMppi() 中通过
+    // applySpeedConstraints() 落到整条控制序列上，再额外正则化会像之前一样
+    // 把转弯和加速意图继续压平，偏离 Nav2 的 optimizer 输出模式。
+    float u_v = u[0];
+    float u_w = u[1];
 
     // 填充输出速度命令
     cmd_vel.linear.x = u_v;
@@ -548,140 +539,295 @@ Eigen::Matrix2Xf MPPIController::generateShiftedControls(
   return shifted;
 }
 
+void MPPIController::applyInputSaturation(float& v, float& w) const {
+  v = rmp::common::math::clamp(
+      v,
+      static_cast<float>(config_.min_linear_velocity()),
+      static_cast<float>(config_.max_linear_velocity()));
+  w = rmp::common::math::clamp(
+      w,
+      -static_cast<float>(config_.max_angular_velocity()),
+      static_cast<float>(config_.max_angular_velocity()));
+}
+
+Eigen::Matrix2Xf MPPIController::movingAverageFilter(
+    const Eigen::Ref<const Eigen::Matrix2Xf>& controls,
+    int window_size) const {
+  Eigen::Matrix2Xf filtered = Eigen::Matrix2Xf::Zero(controls.rows(), controls.cols());
+  if (controls.cols() == 0 || window_size <= 1) {
+    filtered = controls;
+    return filtered;
+  }
+
+  const int n_conv = (window_size + 1) / 2;
+  for (int row = 0; row < controls.rows(); ++row) {
+    for (int col = 0; col < controls.cols(); ++col) {
+      const int begin = std::max(0, col - window_size / 2);
+      const int end = std::min(col + window_size / 2 + 1, static_cast<int>(controls.cols()));
+
+      float sum = 0.0f;
+      for (int idx = begin; idx < end; ++idx) {
+        sum += controls(row, idx);
+      }
+
+      float value = sum / static_cast<float>(end - begin);
+      if (col == 0) {
+        value *= static_cast<float>(window_size) / static_cast<float>(n_conv);
+      } else if (col < n_conv) {
+        value *= static_cast<float>(window_size) / static_cast<float>(col + n_conv);
+      } else if (col >= controls.cols() - n_conv) {
+        const int rev_i = static_cast<int>(controls.cols()) - 1 - col;
+        value *= static_cast<float>(window_size) /
+                 static_cast<float>(rev_i + n_conv - (window_size % 2));
+      }
+      filtered(row, col) = value;
+    }
+  }
+  return filtered;
+}
+
+double MPPIController::computePathLength(
+    const std::vector<geometry_msgs::PoseStamped>& path) const {
+  if (path.size() < 2) {
+    return 0.0;
+  }
+
+  double length = 0.0;
+  for (size_t i = 1; i < path.size(); ++i) {
+    length += std::hypot(
+        path[i].pose.position.x - path[i - 1].pose.position.x,
+        path[i].pose.position.y - path[i - 1].pose.position.y);
+  }
+  return length;
+}
+
 // ---------------------------------------------------------------------------
-// runMppi: MPPI 算法核心实现
+// runMppi: MPPI 算法核心实现（与 Python 版 mppi_pathtracking.py 逻辑对齐）
 // ---------------------------------------------------------------------------
 // 参数:
 //   state     : 当前机器人状态 [px, py, theta]^T
-//   goal_pt   : 前视目标点 [gx, gy, gtheta]^T
-//   prune_plan: 剪枝后的全局路径（用于代价函数评价）
-// 返回值: 最优控制序列的第一个控制量 [v; w]（本周期实际发送的速度命令）
+//   goal_pt   : 前视目标点（保留接口兼容）
+//   prune_plan: 剪枝后的全局路径
+// 返回值: 最优控制序列的第一个控制量 [v; w]
 //
-// MPPI 算法分为 5 个阶段:
-//   Stage 1. 时域滚动（左移上一帧控制序列）
-//   Stage 2. 采样噪声（高斯分布，每条轨迹独立）
-//   Stage 3. 前向仿真 + 代价评估（K 条轨迹）
-//   Stage 4. Softmax 权重计算
-//   Stage 5. 加权平均 → 新的 nominal 控制序列
+// MPPI 算法流程（与 Python 完全一致）:
+//   1. 时域滚动（左移上一帧控制序列作为 warm start）
+//   2. 采样高斯噪声
+//   3. 每条轨迹逐步仿真 + 累加代价
+//   4. Softmax 权重
+//   5. 加权累积噪声
+//   6. 滑动平均滤波
+//   7. u_new = u_old + w_epsilon
 // ---------------------------------------------------------------------------
 Eigen::Vector2f MPPIController::runMppi(
     const Eigen::Vector3f& state,
     const Eigen::Vector3f& goal_pt,
     const std::vector<geometry_msgs::PoseStamped>& prune_plan) {
+  constexpr int SEARCH_IDX_LEN = 200;
+  constexpr int FILTER_WINDOW = 10;
 
   // ============================= Stage 1: 时域滚动 =============================
-  // 将上一帧的控制序列左移，得到 warm start 初始猜测
-  // shifted_controls 形状：2 × T
   Eigen::Matrix2Xf shifted_controls = generateShiftedControls(control_sequence_, last_v_, last_w_);
+  applySpeedConstraints(shifted_controls, last_v_, last_w_);
 
   // ============================= Stage 2: 采样高斯噪声 =============================
-  // 为每条候选轨迹采样一个独立的噪声矩阵 ε[s]（形状：2 × T）
-  // ε[s](0, h) ~ N(0, velocity_std²)  控制线速度方向扰动
-  // ε[s](1, h) ~ N(0, angular_std²)   控制角速度方向扰动
   if (static_cast<int>(noise_buffer_.size()) != batch_size_) {
-    noise_buffer_.resize(batch_size_);  // batch_size 变化时重新分配
+    noise_buffer_.resize(batch_size_);
   }
-  float v_std = static_cast<float>(mppi_config_.velocity_std());   // 线速度噪声标准差
-  float w_std = static_cast<float>(mppi_config_.angular_std());    // 角速度噪声标准差
-#pragma omp parallel for schedule(static) num_threads(16)
+  float v_std = static_cast<float>(mppi_config_.velocity_std());
+  float w_std = static_cast<float>(mppi_config_.angular_std());
   for (int s = 0; s < batch_size_; ++s) {
     noise_buffer_[s].resize(2, time_steps_);
     for (int h = 0; h < time_steps_; ++h) {
-      noise_buffer_[s](0, h) = v_std * dist_(gen_);   // 第 s 条轨迹 h 时刻的线速度噪声
-      noise_buffer_[s](1, h) = w_std * dist_(gen_);   // 第 s 条轨迹 h 时刻的角速度噪声
+      noise_buffer_[s](0, h) = v_std * dist_(gen_);
+      noise_buffer_[s](1, h) = w_std * dist_(gen_);
     }
   }
 
-  // ============================= Stage 3: 前向仿真 + 代价评估 =============================
-  // 遍历每条候选轨迹：
-  //   1. 构造带噪声的控制序列: u_s = shifted_controls + ε[s]
-  //   2. 施加速度约束（限幅、加减速限制）
-  //   3. 调用运动学模型前向仿真，得到轨迹 traj_s
-  //   4. 评价轨迹代价 batch_.cost(s)
-  batch_.costs.setZero();   // 重置代价向量（K 维）
-#pragma omp parallel for schedule(dynamic, 1) num_threads(16)
-  for (int s = 0; s < batch_size_; ++s) {
-    // 从 shifted_controls 复制（不修改原始序列）
-    Eigen::Matrix2Xf sampled = shifted_controls;
+  // ============================= Stage 3: 前向仿真 + 代价评估（每步逐步进行） =============================
+  batch_.costs.setZero();
 
-    // 第一次约束：确保 shifted_controls 本身不违反加速度限制
+  // 噪声协方差矩阵求逆（对角矩阵）
+  const float kVarEps = 1e-6f;
+  float v_var_inv = 1.0f / std::max(v_std * v_std, kVarEps);
+  float w_var_inv = 1.0f / std::max(w_std * w_std, kVarEps);
+  float lambda = static_cast<float>(mppi_config_.lambda());
+  if (lambda <= 1e-6f) {
+    lambda = 1e-6f;
+  }
+  float param_alpha = static_cast<float>(mppi_config_.alpha());
+  float gamma = lambda * (1.0f - param_alpha);
+
+  int path_count = static_cast<int>(prune_plan.size());
+  const double local_path_length = computePathLength(prune_plan);
+  const double w_tracking = mppi_config_.weight_tracking();
+  const double w_heading = mppi_config_.weight_heading();
+  const double w_velocity = mppi_config_.weight_velocity();
+  const double w_goal = mppi_config_.weight_goal();
+  const double w_obstacle = mppi_config_.weight_obstacle();
+  const double w_curvature = mppi_config_.weight_curvature();
+  const double w_tpos = mppi_config_.terminal_position_cost();
+  const double w_tang = mppi_config_.terminal_angle_cost();
+  const bool near_goal = local_path_length < 0.5;
+
+  for (int k = 0; k < batch_size_; ++k) {
+    // 重置状态为当前机器人实际状态
+    Eigen::Vector3f cur_state = state;
+    float cur_v = last_v_;
+    auto sampled = batch_.control(k);
+    sampled = shifted_controls;
+
+    // 叠加噪声后，对整条控制序列施加和 Nav2 一样的约束传播。
+    sampled += noise_buffer_[k];
     applySpeedConstraints(sampled, last_v_, last_w_);
 
-    // 叠加噪声（noalias() 提示 Eigen 不需要临时对象，直接原地更新）
-    sampled.noalias() += noise_buffer_[s];
+    int cur_path_idx = 0;
+    float prev_yaw = cur_state(2);
+    auto traj = batch_.pose(k);
 
-    // 第二次约束：噪声叠加后可能再次超出加速度限制，再次限幅
-    applySpeedConstraints(sampled, last_v_, last_w_);
+    for (int t = 0; t < time_steps_; ++t) {
+      const float vk = sampled(0, t);
+      const float wk = sampled(1, t);
 
-    // 前向仿真：从当前状态开始，按 sampled 控制序列执行 T 步
-    auto traj = batch_.pose(s);   // 获取第 s 条轨迹的引用（3 × T 矩阵）
-    motion_model_.simulate(state, sampled, 0, traj, last_v_);
+      // ----- 前向仿真（差速模型，保留工程控制接口） -----
+      const float dt = motion_model_.model_dt_;
+      if (std::fabs(wk) < 1e-6f) {
+        cur_state(0) += vk * std::cos(cur_state(2)) * dt;
+        cur_state(1) += vk * std::sin(cur_state(2)) * dt;
+      } else {
+        const float r = vk / wk;
+        cur_state(0) += r * (std::sin(cur_state(2) + wk * dt) - std::sin(cur_state(2)));
+        cur_state(1) += -r * (std::cos(cur_state(2) + wk * dt) - std::cos(cur_state(2)));
+      }
+      cur_state(2) = DiffDriveMotionModel::normalizeAngle(cur_state(2) + wk * dt);
+      cur_v = vk;
+      traj(0, t) = cur_state(0);
+      traj(1, t) = cur_state(1);
+      traj(2, t) = cur_state(2);
 
-    // 评价轨迹代价（路径跟踪误差 + 障碍物代价 + 平滑代价 + 曲率代价 + 终点代价）
-    batch_.cost(s) = evalTrajectoryCost(state, traj, goal_pt, prune_plan);
+      // ----- Critic-style 代价累计（对齐 Nav2 path_follow/path_align/goal_angle 思路） -----
+      if (path_count > 0) {
+        PathPoint ref = getNearestWaypointOnPath(
+            cur_state(0), cur_state(1), prune_plan, cur_path_idx, SEARCH_IDX_LEN, false);
+        cur_path_idx = ref.idx;
+
+        double norm_yaw = std::fmod(cur_state(2) + 2.0 * M_PI, 2.0 * M_PI);
+        if (norm_yaw < 0.0) {
+          norm_yaw += 2.0 * M_PI;
+        }
+        double yaw_diff = std::atan2(std::sin(norm_yaw - ref.theta),
+                                     std::cos(norm_yaw - ref.theta));
+
+        const double path_dx = static_cast<double>(cur_state(0) - ref.x);
+        const double path_dy = static_cast<double>(cur_state(1) - ref.y);
+        const double goal_dx = static_cast<double>(cur_state(0) - goal_pt[0]);
+        const double goal_dy = static_cast<double>(cur_state(1) - goal_pt[1]);
+        const double goal_heading_error = normalizeAngle(cur_state(2) - goal_pt[2]);
+
+        double step_cost = 0.0;
+
+        // PathFollowCritic: 终点/后续点要逼近前方路径
+        step_cost += w_tracking * std::sqrt(path_dx * path_dx + path_dy * path_dy);
+
+        // PathAlign / GoalAngleCritic: 远离目标时对齐路径，接近目标时对齐目标朝向
+        if (near_goal) {
+          step_cost += w_heading * std::fabs(goal_heading_error);
+        } else {
+          step_cost += w_heading * std::fabs(yaw_diff);
+        }
+
+        // Velocity preference: 维持前进速度，避免零速/倒退成为低代价解
+        step_cost += w_velocity * (ref.v - cur_v > 0.0f ? (ref.v - cur_v) * (ref.v - cur_v) : 0.0);
+
+        // Goal / PathFollow mix: 显式拉向前视点，而不是只盯最近点
+        step_cost += w_goal * std::sqrt(goal_dx * goal_dx + goal_dy * goal_dy);
+
+        // ----- 障碍物代价 -----
+        double obs_cost = getObstacleCost(cur_state(0), cur_state(1));
+        if (obs_cost > 0.0) {
+          step_cost += w_obstacle * obs_cost;
+        }
+
+        // PreferForwardCritic: 对倒退加惩罚
+        if (vk < 0.0f) {
+          step_cost += w_velocity * 5.0 * (-vk) * model_dt_;
+        }
+
+        if (w_curvature > 0.0) {
+          const float dtheta = normalizeAngle(cur_state(2) - prev_yaw);
+          step_cost += w_curvature * static_cast<double>(dtheta * dtheta / (model_dt_ * model_dt_));
+        }
+
+        batch_.costs(k) += step_cost;
+      }
+
+      prev_yaw = cur_state(2);
+    }
+
+    // ----- 终端代价 -----
+    if (path_count > 0) {
+      PathPoint term_ref = getNearestWaypointOnPath(
+          cur_state(0), cur_state(1), prune_plan, cur_path_idx, SEARCH_IDX_LEN, false);
+
+      double norm_yaw = std::fmod(cur_state(2) + 2.0 * M_PI, 2.0 * M_PI);
+      if (norm_yaw < 0.0) {
+        norm_yaw += 2.0 * M_PI;
+      }
+      double yaw_diff = std::atan2(std::sin(norm_yaw - term_ref.theta),
+                                   std::cos(norm_yaw - term_ref.theta));
+
+      const double term_path_dx = static_cast<double>(cur_state(0) - term_ref.x);
+      const double term_path_dy = static_cast<double>(cur_state(1) - term_ref.y);
+      batch_.costs(k) += w_tpos * std::sqrt(term_path_dx * term_path_dx + term_path_dy * term_path_dy);
+      batch_.costs(k) += w_tang * std::fabs(near_goal ? normalizeAngle(cur_state(2) - goal_pt[2]) : yaw_diff);
+
+      const double terminal_goal_dx = static_cast<double>(cur_state(0) - goal_pt[0]);
+      const double terminal_goal_dy = static_cast<double>(cur_state(1) - goal_pt[1]);
+      const double terminal_goal_heading_error = normalizeAngle(cur_state(2) - goal_pt[2]);
+      batch_.costs(k) += 2.0 * w_goal *
+          std::sqrt(terminal_goal_dx * terminal_goal_dx + terminal_goal_dy * terminal_goal_dy);
+      if (near_goal) {
+        batch_.costs(k) += 1.5 * w_tang * std::fabs(terminal_goal_heading_error);
+      }
+    }
+
+    // 控制平滑正则项：对齐 Nav2 updateControlSequence() 里的 gamma 项
+    batch_.costs(k) += gamma * (
+        static_cast<double>(((sampled.row(0) - shifted_controls.row(0)).array() *
+                             shifted_controls.row(0).array()).sum()) * v_var_inv +
+        static_cast<double>(((sampled.row(1) - shifted_controls.row(1)).array() *
+                             shifted_controls.row(1).array()).sum()) * w_var_inv);
   }
 
   // ============================= Stage 4: Softmax 权重计算 =============================
-  // softmax 公式: w_s = exp(-(cost_s - min_cost) / lambda)
-  // 其中 min_cost 偏移是为了避免指数溢出（exp 在实数上永远为正）
-  // lambda 是温度参数：lambda 越小 → 权重越集中在最低代价轨迹（exploitation）
-  //                   lambda 越大 → 权重越均匀（exploration）
-  float min_cost = batch_.costs.minCoeff();     // 找出所有轨迹中的最低代价
-  float lambda = static_cast<float>(mppi_config_.lambda());
-  float weight_sum = 0.0f;
-
-  // 第一遍：计算所有 exp(-Δ/λ) 并求和（归一化分母）
-  for (int s = 0; s < batch_size_; ++s) {
-    float w = std::exp(-(batch_.cost(s) - min_cost) / lambda);
-    weight_sum += w;
+  float rho = batch_.costs.minCoeff();
+  float eta = 0.0f;
+  for (int k = 0; k < batch_size_; ++k) {
+    eta += std::exp(-(batch_.costs(k) - rho) / lambda);
   }
-
-  // ============================= Stage 5: 加权平均得到新的控制序列 =============================
-  // new_sequence = Σ_s (w_s / weight_sum) * sampled_s
-  // 其中 sampled_s = shifted_controls + ε[s]（带约束的噪声控制序列）
-  // 注意：这里是直接对带噪声的控制序列做加权平均，
-  //       等价于 nominal + Σ_s w_s * ε[s]（加权平均噪声）
-  // 数学上可以证明（MPPI 原始论文），这个更新方向是代价函数的梯度下降方向
-  Eigen::Matrix2Xf new_sequence = Eigen::Matrix2Xf::Zero(2, time_steps_);
-
-  if (weight_sum > 1e-9f) {
-    // Thread-local accumulators: each thread accumulates into its own buffer,
-    // avoiding the need for atomic updates on Eigen expressions inside the loop.
-    int max_threads = 16;
-    std::vector<Eigen::Matrix2Xf, Eigen::aligned_allocator<Eigen::Matrix2Xf>> thread_accum(
-        max_threads, Eigen::Matrix2Xf::Zero(2, time_steps_));
-
-#pragma omp parallel for schedule(dynamic, 1) num_threads(max_threads)
-    for (int s = 0; s < batch_size_; ++s) {
-      int tid = omp_get_thread_num();
-
-      float w = std::exp(-(batch_.cost(s) - min_cost) / lambda) / weight_sum;
-
-      Eigen::Matrix2Xf sampled = shifted_controls;
-      applySpeedConstraints(sampled, last_v_, last_w_);
-      sampled.noalias() += noise_buffer_[s];
-      applySpeedConstraints(sampled, last_v_, last_w_);
-
-      thread_accum[tid].noalias() += w * sampled;
-    }
-
-    // Combine thread-local accumulators into the shared result (single-threaded, no contention)
-    for (int t = 0; t < max_threads; ++t) {
-      new_sequence.noalias() += thread_accum[t];
+  Eigen::VectorXf weights(batch_size_);
+  if (eta <= 1e-6f) {
+    weights.setZero();
+    if (batch_size_ > 0) {
+      weights(0) = 1.0f;
     }
   } else {
-    // 所有轨迹代价完全相同（weight_sum 接近 0 的数值精度问题），退化为不做更新
-    new_sequence = shifted_controls;
+    for (int k = 0; k < batch_size_; ++k) {
+      weights(k) = std::exp(-(batch_.costs(k) - rho) / lambda) / eta;
+    }
   }
 
-  // 对最终序列再做一次速度约束（防止加权平均后出现数值边界问题）
-  applySpeedConstraints(new_sequence, last_v_, last_w_);
+  // ============================= Stage 5: 直接对 noised controls 做 softmax 加权 =============================
+  Eigen::Matrix2Xf new_controls = Eigen::Matrix2Xf::Zero(2, time_steps_);
+  for (int k = 0; k < batch_size_; ++k) {
+    new_controls.noalias() += weights(k) * batch_.control(k);
+  }
 
-  // 保存为本帧的 nominal 控制序列，下一帧作为 warm start 使用
-  control_sequence_ = new_sequence;
+  // ============================= Stage 6: 滤波 + 约束 =============================
+  new_controls = movingAverageFilter(new_controls, FILTER_WINDOW);
+  applySpeedConstraints(new_controls, last_v_, last_w_);
 
-  // 仅返回第一个控制量（当前时刻的控制命令发给机器人执行）
-  // 后续 T-1 步的控制量保存在 control_sequence_ 中，下一帧继续使用
+  control_sequence_ = new_controls;
   return Eigen::Vector2f(control_sequence_(0, 0), control_sequence_(1, 0));
 }
 
@@ -733,130 +879,62 @@ void MPPIController::applySpeedConstraints(
 }
 
 // ---------------------------------------------------------------------------
-// evalTrajectoryCost: 轨迹代价评价函数
+// getNearestWaypointOnPath: 增量搜索参考路径上距离指定点最近的路径点
 // ---------------------------------------------------------------------------
-// 代价函数形式: S = Σ_{h=0}^{T-1} γ^h * step_cost(h) + terminal_cost
-// 其中 step_cost 是多个 Critic 的加权和（与 nav2 MPPI 的 CriticManager 设计一致）
-//
-// 各 Critic 说明：
-//   1. 路径跟踪代价 w_tracking     : 到前视点的欧氏距离
-//   2. 目标进展代价 w_goal         : 到全局路径（后半段）的最小距离
-//   3. 障碍物代价 w_obstacle       : 代价地图查表，高代价区域惩罚大
-//   4. 平滑代价 w_smoothness        : 偏离最大参考速度的二次惩罚
-//   5. 曲率代价 w_curvature        : 角度变化率的二次惩罚（抑制急转弯）
-//   6. 终点代价 terminal_cost      : 预测终点到目标的距离和朝向误差
+// 采用"只进不退"的贪心搜索策略：
+//   以 start_idx 为起点，仅在 [start_idx, start_idx + search_len) 范围内搜索
+//   保证索引单调递增（不会绕回已走过的路径点），适合路径跟踪场景
 //
 // 参数:
-//   state     : 机器人初始状态（当前状态）
-//   traj      : 候选轨迹矩阵（3 × T，第 h 步的状态 [px, py, theta]）
-//   goal_pt   : 前视目标点 [gx, gy, gtheta]
-//   prune_plan: 剪枝后的全局路径（用于 w_goal 评价）
-// 返回值: 标量总代价 S（越小越好）
+//   x, y       : 待查询的世界坐标位置
+//   path       : 参考路径（PoseStamped 数组）
+//   start_idx  : 搜索起点索引（传入上一轮的最近点索引）
+//   search_len : 搜索范围（点数）
+//   update_idx : 是否更新内部缓存的最近点索引
+// 返回值: PathPoint 结构体，包含该最近路径点的 x, y, theta, v
 // ---------------------------------------------------------------------------
-double MPPIController::evalTrajectoryCost(
-    const Eigen::Vector3f& state,
-    const Eigen::Ref<const Eigen::Matrix3Xf>& traj,
-    const Eigen::Vector3f& goal_pt,
-    const std::vector<geometry_msgs::PoseStamped>& prune_plan) {
+MPPIController::PathPoint MPPIController::getNearestWaypointOnPath(
+    float x, float y,
+    const std::vector<geometry_msgs::PoseStamped>& path,
+    int start_idx, int search_len, bool update_idx) {
 
-  double total_cost = 0.0;   // 累计代价
+  PathPoint result;
+  result.idx = 0;
+  result.x = 0.0f;
+  result.y = 0.0f;
+  result.theta = 0.0f;
+  result.v = 0.0f;
 
-  // 读取各 Critic 的权重系数（从配置文件读取）
-  double w_tracking   = mppi_config_.weight_tracking();    // 路径跟踪权重
-  double w_smoothness = mppi_config_.weight_smoothness();  // 平滑代价权重
-  double w_obstacle   = mppi_config_.weight_obstacle();    // 障碍物代价权重
-  double w_goal       = mppi_config_.weight_goal();        // 目标进展权重
-  double w_curvature  = mppi_config_.weight_curvature();   // 曲率代价权重
-  double terminal_angle_cost = mppi_config_.terminal_angle_cost();  // 终点朝向误差权重
-  double velocity_cost      = mppi_config_.velocity_cost();        // 速度偏差二次项系数
-  double v_ref = config_.max_linear_velocity();            // 参考速度（最大线速度）
-  float gamma = static_cast<float>(mppi_config_.gamma());  // 未来代价折扣系数
+  int path_count = static_cast<int>(path.size());
+  if (path_count == 0) return result;
 
-  // ----- 遍历预测时域内每一步，累加即时代价 -----
-  for (int h = 0; h < time_steps_; ++h) {
-    float px = traj(0, h);
-    float py = traj(1, h);
-    float ptheta = traj(2, h);
+  int clamped_start_idx = std::max(0, std::min(start_idx, path_count - 1));
+  double min_dist = std::numeric_limits<double>::max();
+  int nearest_idx = clamped_start_idx;
 
-    double step_cost = 0.0;   // 当前步的代价（各 Critic 之和）
-
-    // ----- Critic 1: 路径跟踪代价 -----
-    // 定义：到前视目标点的欧氏距离
-    // 含义：距离越大，惩罚越大，引导轨迹向目标点靠拢
-    double dist = std::hypot(px - goal_pt[0], py - goal_pt[1]);
-    step_cost += w_tracking * dist;
-
-    // ----- Critic 2: 目标进展代价 -----
-    // 定义：在剪枝路径后半段，找到距离轨迹点最近的路径点，计算欧氏距离
-    // 含义：确保轨迹不偏离全局路径太远（防止绕路或走捷径）
-    // search_start = path_count/2：只搜索后半段，避免"走近路"绕回已走过的路径
-    if (w_goal > 0.0 && !prune_plan.empty()) {
-      double min_path_dist = std::numeric_limits<double>::max();
-      int path_count = static_cast<int>(prune_plan.size());
-      int search_start = std::max(0, path_count / 2);
-      for (int i = search_start; i < path_count; ++i) {
-        double dd = std::hypot(px - prune_plan[i].pose.position.x,
-                               py - prune_plan[i].pose.position.y);
-        if (dd < min_path_dist) min_path_dist = dd;
-      }
-      step_cost += w_goal * min_path_dist;
+  int search_end = (search_len < 0) ? path_count : std::min(clamped_start_idx + search_len, path_count);
+  for (int i = clamped_start_idx; i < search_end; ++i) {
+    double dd = std::hypot(x - path[i].pose.position.x,
+                           y - path[i].pose.position.y);
+    if (dd < min_dist) {
+      min_dist = dd;
+      nearest_idx = i;
     }
-
-    // ----- Critic 3: 障碍物代价 -----
-    // getObstacleCost 从代价地图查表，根据栅格类型返回不同的惩罚值：
-    //   LETHAL_OBSTACLE  : 致命障碍，返回 1e4（几乎不可逾越）
-    //   INSCRIBED_INFLATED: 膨胀障碍，返回 0~100 的二次惩罚
-    //   NO_INFORMATION   : 未知区域，返回 50（保守策略）
-    //   FREE             : 自由空间，返回 0（无惩罚）
-    double obs_cost = getObstacleCost(px, py);
-    if (obs_cost > 0.0) {
-      step_cost += w_obstacle * obs_cost;
-    }
-
-    // ----- Critic 4: 平滑代价（速度跟踪） -----
-    // 定义：偏离最大参考速度的二次惩罚
-    // 含义：鼓励轨迹以接近最大速度行驶，提高任务效率
-    // 注意：这里用的是 traj(0, h) 而不是 controls(0, h)，疑似笔误
-    //       应为当前步的控制速度，但代码中使用的是 px，实际含义是速度偏差
-    double dv = static_cast<double>(traj(0, h)) - v_ref;
-    step_cost += w_smoothness * velocity_cost * dv * dv;
-
-    // ----- Critic 5: 曲率代价（转弯惩罚） -----
-    // 定义：相邻两步航向角变化率的二次惩罚
-    // 含义：抑制急转弯，使轨迹更平滑、更易执行（尤其对差速底盘）
-    // dtheta / model_dt 是角速度的近似（rad/s），二次惩罚抑制高角速度
-    if (h > 0 && w_curvature > 0.0) {
-      float dtheta = normalizeAngle(static_cast<float>(traj(2, h)) -
-                                    static_cast<float>(traj(2, h - 1)));
-      step_cost += w_curvature * static_cast<double>(dtheta * dtheta / (model_dt_ * model_dt_));
-    }
-
-    // ----- 未来代价折扣（gamma 衰减） -----
-    // γ^h 随着 h 增大而减小（γ ∈ (0, 1)）
-    // 效果：近期代价权重高，远期代价权重低（减少预测不确定性带来的影响）
-    // 代码直接用 exp(-h * gamma) 近似 γ^h（数学等价：e^{-h*γ} = (e^{-γ})^h）
-    double gamma_p = std::exp(-static_cast<double>(h) * gamma);
-    total_cost += step_cost * gamma_p;
   }
 
-  // ----- 终点代价（Terminal Cost） -----
-  // 预测终点（最后一步的状态）到目标点的综合误差
-  // 包括位置误差和朝向误差，是轨迹末端对准目标的关键引导项
-  if (time_steps_ > 0) {
-    float px = traj(0, time_steps_ - 1);
-    float py = traj(1, time_steps_ - 1);
-    float ptheta = traj(2, time_steps_ - 1);
+  result.idx = nearest_idx;
+  result.x = static_cast<float>(path[nearest_idx].pose.position.x);
+  result.y = static_cast<float>(path[nearest_idx].pose.position.y);
+  result.theta = static_cast<float>(tf2::getYaw(path[nearest_idx].pose.orientation));
+  result.v = (nearest_idx >= path_count - 1)
+      ? 0.0f
+      : static_cast<float>(config_.max_linear_velocity());
 
-    // 位置误差
-    double dist = std::hypot(px - goal_pt[0], py - goal_pt[1]);
-    total_cost += w_tracking * dist;
-
-    // 朝向误差（取绝对值后归一化到 [0, π]）
-    double angle_diff = std::fabs(normalizeAngle(ptheta - goal_pt[2]));
-    total_cost += w_tracking * terminal_angle_cost * angle_diff;
+  if (update_idx) {
+    nearest_waypoint_idx_ = nearest_idx;
   }
 
-  return total_cost;
+  return result;
 }
 
 // ---------------------------------------------------------------------------
