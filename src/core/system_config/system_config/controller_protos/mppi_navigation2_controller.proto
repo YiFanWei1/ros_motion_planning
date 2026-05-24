@@ -1,0 +1,126 @@
+syntax = "proto3";
+
+package rmp.pb.controller;
+
+// Default values (proto3 doesn't support default syntax, documented here):
+// model_dt: 0.05
+// time_steps: 56
+// batch_size: 1000
+// iteration_count: 1
+// temperature: 0.3
+// gamma: 0.015
+// vx_max: 0.5, vx_min: -0.35, vy_max: 0.5, wz_max: 1.9
+// ax_max: 2.5, ax_min: -2.5, ay_max: 2.5, ay_min: -2.5, az_max: 3.2
+// vx_std: 0.2, vy_std: 0.2, wz_std: 0.4
+// retry_attempt_limit: 1, open_loop: false
+// motion_model: "DiffDrive"
+// critics: ["ConstraintCritic", "GoalCritic", "GoalAngleCritic", "ObstaclesCritic",
+//          "PathAlignCritic", "PathFollowCritic", "PathAngleCritic", "PreferForwardCritic"]
+// constraint_critic_weight: 4.0
+// cost_critic_weight: 3.81
+// goal_critic_weight: 5.0
+// goal_angle_critic_weight: 3.0
+// obstacles_critic_weight: 1.5
+// path_align_critic_weight: 10.0
+// path_angle_critic_weight: 2.0
+// path_follow_critic_weight: 5.0
+// prefer_forward_critic_weight: 5.0
+// twirling_critic_weight: 10.0
+
+message MPPINavigation2Controller {
+  // MPPI core hyperparameters
+  double model_dt = 1;
+  int64 time_steps = 2;
+  int64 batch_size = 3;
+  int64 iteration_count = 4;
+  double temperature = 5;
+  double gamma = 6;
+
+  // Velocity constraints
+  double vx_max = 10;
+  double vx_min = 11;
+  double vy_max = 12;
+  double wz_max = 13;
+  double ax_max = 14;
+  double ax_min = 15;
+  double ay_max = 16;
+  double ay_min = 17;
+  double az_max = 18;
+
+  // Sampling noise std
+  double vx_std = 20;
+  double vy_std = 21;
+  double wz_std = 22;
+
+  // Retry on failure
+  int64 retry_attempt_limit = 30;
+  bool open_loop = 31;
+
+  // Motion model: "DiffDrive", "Omni", or "Ackermann"
+  string motion_model = 40;
+
+  // Visualization
+  bool visualize = 50;
+  int64 critic_index_to_visualize = 51;
+  bool publish_optimal_trajectory = 52;
+
+  // Critics to use (list of critic names)
+  // Available critics: ConstraintCritic, GoalCritic, GoalAngleCritic, ObstaclesCritic,
+  //                    PathAlignCritic, PathFollowCritic, PathAngleCritic,
+  //                    PreferForwardCritic, TwirlingCritic, CostCritic, VelocityDeadbandCritic
+  repeated string critics = 60;
+
+  // Critic weights
+  double constraint_critic_weight = 61;
+  double cost_critic_weight = 62;
+  double goal_critic_weight = 63;
+  double goal_angle_critic_weight = 64;
+  double obstacles_critic_weight = 65;
+  double path_align_critic_weight = 66;
+  double path_angle_critic_weight = 67;
+  double path_follow_critic_weight = 68;
+  double prefer_forward_critic_weight = 69;
+  double twirling_critic_weight = 70;
+  double velocity_deadband_critic_weight = 71;
+
+  // Obstacles critic specific parameters
+  double obstacles_critical_weight = 72;
+  double obstacles_collision_cost = 73;
+  double obstacles_collision_margin_distance = 74;
+  double obstacles_near_goal_distance = 75;
+  double obstacles_cost_scaling_factor = 76;
+  double obstacles_inflation_radius = 77;
+
+  // Path align critic specific parameters
+  double path_align_offset_from_furthest = 78;
+  double path_align_trajectory_point_step = 79;
+  double path_align_threshold_to_consider = 80;
+  double path_align_max_path_occupancy_ratio = 81;
+
+  // Path follow critic specific parameters
+  double path_follow_offset_from_furthest = 82;
+  double path_follow_threshold_to_consider = 83;
+
+  // Goal critic specific parameters
+  double goal_threshold_to_consider = 84;
+
+  // Goal angle critic specific parameters
+  double goal_angle_threshold_to_consider = 85;
+
+  // Path angle critic specific parameters
+  double path_angle_offset_from_furthest = 86;
+  double path_angle_threshold_to_consider = 87;
+  double path_angle_max_angle_to_furthest = 88;
+  bool path_angle_forward_preference = 89;
+
+  // Prefer forward critic specific parameters
+  double prefer_forward_threshold_to_consider = 90;
+
+  // Cost critic specific parameters
+  double cost_critical_cost = 91;
+  double cost_collision_cost = 92;
+  double cost_near_goal_distance = 93;
+
+  // Velocity deadband critic specific parameters
+  repeated double velocity_deadband_velocities = 100;
+}

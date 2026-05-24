@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package rmp.pb.controller;
+
+message MPPINavController {
+  double lookahead_time = 1;
+  double min_lookahead_dist = 2;
+  double max_lookahead_dist = 3;
+
+  double model_dt = 4;
+  int64 time_steps = 5;
+  int64 batch_size = 6;
+  int64 iteration_count = 7;
+  double temperature = 8;
+  double gamma = 9;
+
+  double vx_max = 10;
+  double vx_min = 11;
+  double wz_max = 12;
+  double ax_max = 13;
+  double ax_min = 14;
+  double az_max = 15;
+
+  double vx_std = 16;
+  double wz_std = 17;
+
+  double path_follow_weight = 18;
+  double path_align_weight = 19;
+  double goal_weight = 20;
+  double goal_angle_weight = 21;
+  double obstacle_weight = 22;
+  double prefer_forward_weight = 23;
+
+  double goal_angle_threshold = 24;
+  int64 path_search_window = 25;
+
+  bool open_loop = 26;
+}

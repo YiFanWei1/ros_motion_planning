@@ -231,4 +231,63 @@ controller {
         # 开环模式适用于里程计噪声大或打滑场景（如足式机器人）
         open_loop: false
     }
+
+    mppi_nav_controller {
+        lookahead_time: 0.35
+        min_lookahead_dist: 0.15
+        max_lookahead_dist: 0.45
+        model_dt: 0.1
+        time_steps: 24
+        batch_size: 1500
+        iteration_count: 2
+        temperature: 0.18
+        gamma: 0.01
+        vx_max: 0.7
+        vx_min: 0.0
+        wz_max: 2.5
+        ax_max: 4.0
+        ax_min: -3.0
+        az_max: 8.0
+        vx_std: 0.3
+        wz_std: 1.0
+        path_follow_weight: 3.0
+        path_align_weight: 10.0
+        goal_weight: 7.0
+        goal_angle_weight: 8.0
+        obstacle_weight: 3.0
+        prefer_forward_weight: 0.5
+        goal_angle_threshold: 0.8
+        path_search_window: 80
+        open_loop: false
+    }
+
+    mppi_navigation2_controller {
+        model_dt: 0.05
+        time_steps: 56
+        batch_size: 1000
+        iteration_count: 1
+        temperature: 0.1
+        gamma: 0.015
+        vx_max: 0.8
+        vx_min: -0.35
+        vy_max: 0.5
+        wz_max: 1.9
+        ax_max: 2.5
+        ax_min: -2.5
+        ay_max: 2.5
+        ay_min: -2.5
+        az_max: 3.2
+        vx_std: 0.3
+        vy_std: 0.2
+        wz_std: 0.5
+        retry_attempt_limit: 1
+        open_loop: false
+        motion_model: "DiffDrive"
+        critics: ["GoalCritic", "PathFollowCritic"]
+        goal_critic_weight: 2.0
+        path_follow_critic_weight: 1.0
+        path_follow_offset_from_furthest: 6
+        path_follow_threshold_to_consider: 1.4
+        goal_threshold_to_consider: 1.4
+    }
 }

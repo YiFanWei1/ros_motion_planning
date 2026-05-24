@@ -17,7 +17,7 @@ update_frequency: 2.0
 publish_frequency: 1.0
 transform_tolerance: 0.5
 cost_scaling_factor:  2.0
-inflation_radius: 0.8
+inflation_radius: 0.5
 
 ### Sensor management parameters ###
 obstacle_layer:

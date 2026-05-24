@@ -1,0 +1,9 @@
+<library path="lib/libmppi_navigation2">
+    <class name="mppi_navigation2/MPPINavigation2Controller" type="rmp::controller::MPPINavigation2Controller"
+        base_class_type="nav_core::BaseLocalPlanner">
+        <description>
+            Nav2 MPPI Controller - Model Predictive Path Integral Controller implementation
+            Ported from official Nav2 Humble implementation to ROS1 Noetic.
+        </description>
+    </class>
+</library>

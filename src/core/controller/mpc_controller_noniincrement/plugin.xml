@@ -1,0 +1,9 @@
+<library path="lib/libmpc_controller_noniincrement">
+  <class name="mpc_controller_noniincrement/MPCControllerNonIncrement"
+         type="rmp::controller::MPCControllerNonIncrement"
+         base_class_type="nav_core::BaseLocalPlanner">
+    <description>
+      Non-incremental MPC local planner
+    </description>
+  </class>
+</library>

@@ -1,0 +1,8 @@
+<library path="lib/libmppi_nav">
+    <class name="mppi_nav/MPPINavController" type="rmp::controller::MPPINavController"
+        base_class_type="nav_core::BaseLocalPlanner">
+        <description>
+            A Nav2-inspired MPPI local planner for differential drive robots.
+        </description>
+    </class>
+</library>

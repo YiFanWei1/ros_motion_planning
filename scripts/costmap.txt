@@ -1,0 +1,1 @@
+/home/wei/github_code/ros_motion_planning/src/sim_env/config/robots/turtlebot3_waffle/global_costmap_params_turtlebot3_waffle.yaml
